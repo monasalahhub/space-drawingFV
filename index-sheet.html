@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>My Drawing in 3D Space</title>
+<meta name="claude:search" content="Fullscreen looping moon video with a Future Expo 2026 logo. Point a phone or iPad camera at a child’s drawing on paper: the background is removed automatically and the drawing becomes a puffy 3D model that floats and turns over the video. Like a kids’ AR sticker playground.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;-webkit-user-select:none;user-select:none}
+#vid,#fx{position:fixed;left:0;top:0;width:100%;height:100%}
+#vid{object-fit:cover;background:#000}
+#fx{pointer-events:none}
+.fab{position:fixed;left:50%;bottom:calc(22px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:64px;height:64px;border-radius:50%;border:2px solid #ffffffcc;background:#0b1a3a99;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0;transition:opacity .4s,transform .2s}
+.fab:hover{transform:translateX(-50%) scale(1.06)}
+.fab:focus-visible{outline:4px solid #f5b83d;outline-offset:4px}
+.fab svg{width:28px;height:28px}
+#hint{position:fixed;left:0;right:0;bottom:calc(98px + env(safe-area-inset-bottom,0px));text-align:center;font-size:15px;text-shadow:0 1px 6px #000;transition:opacity .6s;pointer-events:none}
+.layer{position:fixed;inset:0;display:none;background:#000;z-index:5}
+.layer.on{display:block}
+#cam{width:100%;height:100%;object-fit:cover}
+#guide{position:absolute;left:50%;top:47%;width:min(86vw,64vh);aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #f5b83d;border-radius:4px;pointer-events:none;box-shadow:0 0 0 100vmax #0008}
+#cmsg{position:absolute;left:0;right:0;top:calc(18px + env(safe-area-inset-top,0px));text-align:center;font-size:17px;text-shadow:0 1px 6px #000}
+#shot{position:absolute;left:50%;bottom:calc(30px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:82px;height:82px;border-radius:50%;border:5px solid #fff;background:#ffffff33;cursor:pointer;padding:0}
+#shot:active{background:#fff}
+#shot:focus-visible,#cx:focus-visible{outline:4px solid #f5b83d;outline-offset:4px}
+#cx{position:absolute;left:16px;top:calc(14px + env(safe-area-inset-top,0px));width:46px;height:46px;border-radius:50%;border:0;background:#0009;color:#fff;font-size:24px;cursor:pointer}
+#start{background:#000c;text-align:center;padding-top:42vh}
+#start button{font:600 24px system-ui,sans-serif;color:#fff;background:#1d4ed8;border:0;border-radius:40px;padding:16px 44px;cursor:pointer}
+#toast{position:fixed;top:calc(4vh + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);background:#0b1a3aee;border:1px solid #fff5;padding:12px 26px;border-radius:30px;font-size:18px;display:none;z-index:9;max-width:90vw;text-align:center}
+.hid{display:none}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<video id="vid" src="space.mp4" muted loop autoplay playsinline webkit-playsinline preload="auto"></video>
+<canvas id="fx"></canvas>
+<div id="hint">Tap the camera, then fit the drawing sheet in the frame</div>
+<button id="bCam" class="fab" aria-label="Take a photo of a drawing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l1.6-2.4h6.8L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.2" r="3.6"/></svg></button>
+
+<div id="camL" class="layer">
+  <video id="cam" muted playsinline autoplay></video>
+  <div id="guide"></div>
+  <div id="cmsg">Line up the sheet's black square with the yellow frame</div>
+  <button id="cx" aria-label="Close camera">✕</button>
+  <button id="shot" aria-label="Take photo"></button>
+</div>
+<div id="start" class="layer"><button id="bStart">Start</button></div>
+<div id="toast"></div>
+<input id="fImg" class="hid" type="file" accept="image/*" capture="environment">
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const vid = $("vid"), cv = $("fx");
+const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+function toast(t){ const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", 3500); }
+
+/* ===== 1) AUTOMATIC BACKGROUND REMOVAL: paper colour map, soft alpha, enclosed white kept, edge decontamination ===== */
+function cutout(img, lo, keepInner){
+  const k = Math.min(1, 800 / Math.max(img.width, img.height)), w = Math.round(img.width * k), h = Math.round(img.height * k);
+  const src = mk(w, h), sx = src.getContext("2d", {willReadFrequently:true});
+  sx.drawImage(img, 0, 0, w, h);
+  const im = sx.getImageData(0, 0, w, h), d = im.data;
+  // a) paper map: per 24px cell, average of the brightest 25% pixels
+  const G = 24, gw = Math.ceil(w / G), gh = Math.ceil(h / G), P = new Float32Array(gw * gh * 3), S = new Float32Array(gw * gh);
+  for(let cy = 0; cy < gh; cy++) for(let cx = 0; cx < gw; cx++){
+    const a = [];
+    for(let y = cy * G; y < Math.min(h, cy * G + G); y += 3) for(let x = cx * G; x < Math.min(w, cx * G + G); x += 3){
+      const i = (y * w + x) * 4; a.push([d[i] + d[i+1] + d[i+2], d[i], d[i+1], d[i+2]]);
+    }
+    a.sort((p, q) => q[0] - p[0]);
+    const n = Math.max(1, a.length >> 2), o = (cy * gw + cx) * 3; let r = 0, g = 0, b = 0;
+    for(let j = 0; j < n; j++){ r += a[j][1]; g += a[j][2]; b += a[j][3]; }
+    P[o] = r / n; P[o+1] = g / n; P[o+2] = b / n; S[cy * gw + cx] = P[o] + P[o+1] + P[o+2];
+  }
+  const med = [...S].sort((p, q) => p - q)[S.length >> 1], mi = S.indexOf(med);
+  for(let c = 0; c < S.length; c++) if(S[c] < med * .8){ for(let j = 0; j < 3; j++) P[c * 3 + j] = P[mi * 3 + j]; }  // cells full of ink: borrow neighbour paper colour
+  // b + c) normalise and compute alpha
+  const A = new Float32Array(w * h), hi = lo + .14;
+  for(let y = 0; y < h; y++){
+    const fy = Math.min(gh - 1.001, Math.max(0, (y + .5) / G - .5)), y0 = fy | 0, ty = fy - y0;
+    for(let x = 0; x < w; x++){
+      const fx = Math.min(gw - 1.001, Math.max(0, (x + .5) / G - .5)), x0 = fx | 0, tx = fx - x0, i = (y * w + x) * 4;
+      let mn = 1;
+      for(let c = 0; c < 3; c++){
+        const p = P[(y0 * gw + x0) * 3 + c] * (1 - tx) * (1 - ty) + P[(y0 * gw + x0 + 1) * 3 + c] * tx * (1 - ty) + P[((y0 + 1) * gw + x0) * 3 + c] * (1 - tx) * ty + P[((y0 + 1) * gw + x0 + 1) * 3 + c] * tx * ty;
+        const n = Math.min(1, d[i + c] / Math.max(40, p)); d[i + c] = n * 255; if(n < mn) mn = n;
+      }
+      A[y * w + x] = smooth(lo, hi, 1 - mn);
+    }
+  }
+  // d) keep white areas enclosed by the drawing
+  if(keepInner){
+    const seen = new Uint8Array(w * h), st = [];
+    const push = p => { if(!seen[p] && A[p] === 0){ seen[p] = 1; st.push(p); } };
+    for(let x = 0; x < w; x++){ push(x); push((h - 1) * w + x); } for(let y = 0; y < h; y++){ push(y * w); push(y * w + w - 1); }
+    while(st.length){ const p = st.pop(), x = p % w; if(x > 0) push(p - 1); if(x < w - 1) push(p + 1); if(p >= w) push(p - w); if(p < w * (h - 1)) push(p + w); }
+    for(let p = 0; p < w * h; p++) if(A[p] === 0 && !seen[p]){ A[p] = 1; const i = p * 4; d[i] = d[i+1] = d[i+2] = 255; }
+  }
+  // e) decontaminate edges + write alpha + bounding box
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for(let p = 0; p < w * h; p++){
+    const a = A[p], i = p * 4;
+    if(a > 0 && a < 1) for(let c = 0; c < 3; c++) d[i + c] = Math.min(255, Math.max(0, (d[i + c] / 255 - (1 - a)) / a * 255));
+    d[i + 3] = a * 255;
+    if(a > .06){ const x = p % w, y = (p / w) | 0; if(x < x0) x0 = x; if(x > x1) x1 = x; if(y < y0) y0 = y; if(y > y1) y1 = y; }
+  }
+  if(x1 < 0) return null;
+  sx.putImageData(im, 0, 0);
+  const m = 3; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
+  const out = mk(x1 - x0 + 1, y1 - y0 + 1); out.getContext("2d").drawImage(src, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  return out;
+}
+
+/* ===== 2) 2D CONTOUR -> 3D MODEL =====
+   The alpha mask is sampled on a grid, a distance transform measures how far every point is from the contour,
+   and each point is lifted by a rounded profile (thick in the middle, zero at the outline). Front and back
+   surfaces meet at the contour, so the model is a closed, puffy solid that follows the drawing's exact shape. */
+function build3D(c){
+  const N = 110, asp = c.width / c.height;
+  const gw = asp >= 1 ? N : Math.max(10, Math.round(N * asp)), gh = asp >= 1 ? Math.max(10, Math.round(N / asp)) : N, vw = gw + 1, vh = gh + 1, n = vw * vh;
+  const sm = mk(vw, vh), sx = sm.getContext("2d", {willReadFrequently:true}); sx.drawImage(c, 0, 0, vw, vh);
+  const a = sx.getImageData(0, 0, vw, vh).data, D = new Float32Array(n);
+  for(let i = 0; i < n; i++) D[i] = a[i * 4 + 3] > 100 ? 1e4 : 0;
+  const g = (x, y) => (x < 0 || y < 0 || x >= vw || y >= vh) ? 0 : D[y * vw + x];
+  for(let y = 0; y < vh; y++) for(let x = 0; x < vw; x++){ const i = y * vw + x; if(D[i]) D[i] = Math.min(D[i], g(x-1,y)+1, g(x,y-1)+1, g(x-1,y-1)+1.4, g(x+1,y-1)+1.4); }
+  for(let y = vh - 1; y >= 0; y--) for(let x = vw - 1; x >= 0; x--){ const i = y * vw + x; if(D[i]) D[i] = Math.min(D[i], g(x+1,y)+1, g(x,y+1)+1, g(x+1,y+1)+1.4, g(x-1,y+1)+1.4); }
+  const sp = A => { const o = new Float32Array(n); for(let y = 0; y < vh; y++) for(let x = 0; x < vw; x++){ const i = y * vw + x; if(A[i]){ let q = 0; for(let dy = -1; dy <= 1; dy++) for(let dx = -1; dx <= 1; dx++){ const X = x + dx, Y = y + dy; q += (X < 0 || Y < 0 || X >= vw || Y >= vh) ? 0 : A[Y * vw + X]; } o[i] = q / 9; } } return o; };
+  const Ds = sp(sp(sp(D)));
+  const R = Math.max(vw, vh) * .15, T = .11, pos = new Float32Array(n * 6), uv = new Float32Array(n * 4), idx = [];
+  for(let j = 0; j < vh; j++) for(let i = 0; i < vw; i++){
+    const k = j * vw + i, t = Math.min(1, Ds[k] / R), z = T * Math.sqrt(1 - (1 - t) * (1 - t)), x = (i / gw - .5) * asp, y = .5 - j / gh;
+    pos.set([x, y, z], k * 3); pos.set([x, y, -z], (n + k) * 3);
+    uv.set([i / gw, 1 - j / gh], k * 2); uv.set([i / gw, 1 - j / gh], (n + k) * 2);
+  }
+  for(let j = 0; j < gh; j++) for(let i = 0; i < gw; i++){
+    const p = j * vw + i, q = p + 1, r = p + vw, s = r + 1;
+    if(!(D[p] || D[q] || D[r] || D[s])) continue;
+    idx.push(p, r, q, q, r, s, n + p, n + q, n + r, n + q, n + s, n + r);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
+  const bw = Math.min(512, c.width), bh = Math.max(1, Math.round(bw * c.height / c.width)), bc = mk(bw, bh), bx = bc.getContext("2d", {willReadFrequently:true});
+  bx.drawImage(c, 0, 0, bw, bh); const bd = bx.getImageData(0, 0, bw, bh), q = bd.data;
+  for(let i = 0; i < q.length; i += 4){ const l = .3 * q[i] + .59 * q[i+1] + .11 * q[i+2]; q[i] = q[i+1] = q[i+2] = q[i+3] < 128 ? 128 : 255 - l; q[i+3] = 255; }   // dark strokes -> raised relief
+  bx.putImageData(bd, 0, 0);
+  const mat = new THREE.MeshPhysicalMaterial({map:tex, bumpMap:new THREE.CanvasTexture(bc), bumpScale:.003, alphaTest:.3, alphaToCoverage:true, roughness:.42, metalness:0, clearcoat:.55, clearcoatRoughness:.3, envMapIntensity:.9});
+  return new THREE.Mesh(geo, mat);
+}
+
+/* ===== 3) 3D SCENE OVER THE VIDEO ===== */
+const sprites = [], MAX = 6;
+let renderer, scene, camera;
+try{
+  renderer = new THREE.WebGLRenderer({canvas:cv, alpha:true, antialias:true});
+  renderer.outputEncoding = THREE.sRGBEncoding; renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(40, 1, .1, 50); camera.position.z = 1 / Math.tan(20 * Math.PI / 180);
+  scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a1c30, .6));
+  const key = new THREE.DirectionalLight(0xfff1dc, 1.7); key.position.set(2, 2.5, 3); scene.add(key);
+  const rim = new THREE.DirectionalLight(0x7aa7ff, 1.1); rim.position.set(-2.5, 0, -2); scene.add(rim);
+  const fill = new THREE.DirectionalLight(0xffffff, .35); fill.position.set(-2, -1.5, 2.5); scene.add(fill);
+  try{                                                              // soft studio reflections for the clear-coat
+    const es = new THREE.Scene(), gc = mk(2, 256), gx = gc.getContext("2d"), gr = gx.createLinearGradient(0, 0, 0, 256);
+    gr.addColorStop(0, "#9db8ff"); gr.addColorStop(.5, "#3a3f6b"); gr.addColorStop(1, "#14152b"); gx.fillStyle = gr; gx.fillRect(0, 0, 2, 256);
+    es.add(new THREE.Mesh(new THREE.SphereGeometry(20, 32, 16), new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(gc), side:THREE.BackSide})));
+    [[6, 6, 8], [-8, 3, 4], [0, -8, 6]].forEach(p => { const b = new THREE.Mesh(new THREE.PlaneGeometry(7, 4), new THREE.MeshBasicMaterial({color:0xffffff, side:THREE.DoubleSide})); b.position.set(p[0], p[1], p[2]); b.lookAt(0, 0, 0); es.add(b); });
+    const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(es, .04).texture; pm.dispose();
+  }catch(e){}
+}catch(e){ renderer = null; }
+function resize(){ if(!renderer) return; renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+
+function add3D(c){
+  if(!renderer){ toast("3D is not supported on this device"); return; }
+  const mesh = build3D(c), r = (p, q) => p + Math.random() * (q - p);
+  scene.add(mesh);
+  sprites.push({m:mesh, born:performance.now(), ph:r(0, 6.28), ax:r(.15, .5), ay:r(.08, .32), fx:r(.2, .4), fy:r(.25, .45), sc:r(.75, .95)});
+  if(sprites.length > MAX){ const o = sprites.shift(); scene.remove(o.m); o.m.geometry.dispose(); o.m.material.map.dispose(); o.m.material.dispose(); }
+}
+let last = 0, ema = 16, lowQ = false;
+function frame(ts){
+  requestAnimationFrame(frame);
+  const dt = ts - last; last = ts; if(dt < 200) ema = ema * .95 + dt * .05;
+  if(ema > 26 && !lowQ && renderer){ lowQ = true; renderer.setPixelRatio(1); resize(); }
+  if(!renderer) return;
+  const t = ts / 1000, asp = camera.aspect, now = performance.now();
+  for(const s of sprites){
+    const k = Math.min(1, (now - s.born) / 900), e = 1 + 2.70158 * Math.pow(k - 1, 3) + 1.70158 * Math.pow(k - 1, 2);  // pop-in
+    s.m.position.set(asp * s.ax * Math.sin(t * s.fx + s.ph), s.ay * Math.sin(t * s.fy + s.ph * 1.7), .35 * Math.sin(t * .4 + s.ph));
+    s.m.rotation.set(.18 * Math.sin(t * .5 + s.ph), .95 * Math.sin(t * .6 + s.ph), .1 * Math.sin(t * .7 + s.ph * 2));
+    s.m.scale.setScalar(s.sc * e);
+  }
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+
+/* ===== 4) ONE ACTION: CAMERA -> AUTO CUT-OUT -> 3D ===== */
+function process(src){
+  toast("Making your drawing 3D…");
+  setTimeout(() => {
+    const c = cutout(src, .08, true);
+    if(!c){ toast("No drawing found. Use white paper and good light."); return; }
+    add3D(c); $("hint").style.opacity = 0; wake();
+  }, 40);
+}
+let stream = null;
+function camOff(){ if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; } $("cam").srcObject = null; $("camL").classList.remove("on"); }
+$("bCam").onclick = async () => {
+  if(!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)){ $("fImg").click(); return; }
+  $("camL").classList.add("on"); setTimeout(() => $("shot").focus(), 50);
+  try{ stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}, width:{ideal:2560}}, audio:false}); $("cam").srcObject = stream;
+    try{ await stream.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:"continuous"}]}); }catch(e){} }
+  catch(e){ camOff(); toast("Camera is blocked. Choose a photo instead."); $("fImg").click(); }
+};
+$("cx").onclick = camOff;
+$("shot").onclick = () => {
+  const v = $("cam"); if(!v.videoWidth){ toast("Camera is starting. Try again."); return; }
+  const g = $("guide").getBoundingClientRect(), r = v.getBoundingClientRect();
+  const k = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);                 // object-fit: cover scale
+  const ox = (v.videoWidth * k - r.width) / 2, oy = (v.videoHeight * k - r.height) / 2;
+  let ss = g.width / k, sx = (g.left - r.left + ox) / k, sy = (g.top - r.top + oy) / k;
+  const ins = ss * .03; sx += ins; sy += ins; ss -= ins * 2;                              // skip the printed border line
+  sx = Math.max(0, sx); sy = Math.max(0, sy); ss = Math.min(ss, v.videoWidth - sx, v.videoHeight - sy);
+  const c = mk(Math.round(ss), Math.round(ss)); c.getContext("2d").drawImage(v, sx, sy, ss, ss, 0, 0, c.width, c.height); camOff(); process(c);
+};
+$("fImg").onchange = e => {
+  const f = e.target.files[0]; e.target.value = ""; if(!f) return;
+  const img = new Image(); img.onload = () => { URL.revokeObjectURL(img.src); process(img); }; img.onerror = () => toast("Could not open that picture"); img.src = URL.createObjectURL(f);
+};
+
+/* ===== 5) VIDEO: plays by itself and loops forever ===== */
+let started = false;
+function playVid(){ const p = vid.play(); if(p && p.catch) p.catch(() => { if(!started){ $("start").classList.add("on"); $("bStart").focus(); } }); }
+vid.addEventListener("playing", () => { started = true; $("start").classList.remove("on"); });
+vid.addEventListener("ended", () => { vid.currentTime = 0; playVid(); });
+setInterval(() => { if(started && vid.paused && !vid.ended && !document.hidden) playVid(); }, 3000);
+vid.addEventListener("error", () => toast("The video could not be loaded"));
+$("bStart").onclick = () => { $("start").classList.remove("on"); playVid(); wake(); const e = document.documentElement; try{ (e.requestFullscreen || e.webkitRequestFullscreen || function(){}).call(e); }catch(x){} };
+let lock = null;
+async function wake(){ try{ if(navigator.wakeLock && !lock){ lock = await navigator.wakeLock.request("screen"); lock.addEventListener("release", () => lock = null); } }catch(e){} }
+document.addEventListener("visibilitychange", () => { if(!document.hidden){ wake(); if(started) playVid(); } });
+addEventListener("keydown", e => { if([27, 8, 10009, 461].includes(e.keyCode) && $("camL").classList.contains("on")){ camOff(); e.preventDefault(); } });
+setTimeout(() => { $("hint").style.opacity = 0; }, 9000);
+playVid();
+</script>
+</body>
+</html>
